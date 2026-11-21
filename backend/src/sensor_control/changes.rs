@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use super::models::{HeatingReading, HeatingSample};
 
@@ -19,28 +19,26 @@ pub fn select_heating_changes(
 /// Whether this poll should write Nest temperature rows.
 ///
 /// The first successful poll writes. Later polls write once 300 seconds have elapsed.
-pub fn nest_temperature_due(last_written_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+pub fn nest_temperature_due(last_written_at: Option<Timestamp>, now: Timestamp) -> bool {
     match last_written_at {
         None => true,
-        Some(last_written_at) => now - last_written_at >= chrono::Duration::seconds(300),
+        Some(last_written_at) => now - last_written_at >= SignedDuration::from_secs(300),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
-
     use super::*;
 
-    fn at(hour: u32, minute: u32) -> Result<DateTime<Utc>, String> {
-        Utc.with_ymd_and_hms(2026, 10, 24, hour, minute, 0)
-            .single()
-            .ok_or_else(|| format!("invalid timestamp {hour}:{minute:02}"))
+    fn at(hour: u32, minute: u32) -> Result<Timestamp, String> {
+        format!("2026-10-24T{hour:02}:{minute:02}:00Z")
+            .parse()
+            .map_err(|error: jiff::Error| error.to_string())
     }
 
     fn sample(
         device_name: &str,
-        timestamp: DateTime<Utc>,
+        timestamp: Timestamp,
         hvac_status: &str,
         mode: Option<&str>,
         heat_celsius: Option<f32>,

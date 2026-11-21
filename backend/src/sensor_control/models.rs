@@ -1,9 +1,19 @@
 use std::str;
 
-use bson::serde_helpers::datetime;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
+
+// BSON datetimes are whole milliseconds. bson 3.1 converts jiff 0.2 only,
+// so this truncates a jiff 1 timestamp the same way chrono did.
+serde_with::serde_conv!(
+    BsonTimestamp,
+    jiff::Timestamp,
+    |timestamp: &jiff::Timestamp| bson::DateTime::from_millis(timestamp.as_millisecond()),
+    |date: bson::DateTime| -> Result<jiff::Timestamp, String> {
+        jiff::Timestamp::from_millisecond(date.timestamp_millis())
+            .map_err(|error| error.to_string())
+    }
+);
 
 #[derive(Deserialize)]
 pub struct HueBridge {
@@ -34,7 +44,7 @@ pub struct DeviceList {
 
 #[derive(Deserialize, Debug)]
 pub struct TemperatureReport {
-    pub changed: chrono::DateTime<chrono::Utc>,
+    pub changed: jiff::Timestamp,
     pub temperature: f32,
 }
 
@@ -58,8 +68,8 @@ pub struct HueTemperatureList {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TemperatureData {
     pub device_name: String,
-    #[serde_as(as = "datetime::FromChrono04DateTime")]
-    pub timestamp: DateTime<Utc>,
+    #[serde_as(as = "BsonTimestamp")]
+    pub timestamp: jiff::Timestamp,
     pub online: bool,
     pub temperature: f32,
     pub humidity: f32,
@@ -226,8 +236,8 @@ pub struct HeatingReading {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HeatingSample {
     pub device_name: String,
-    #[serde_as(as = "datetime::FromChrono04DateTime")]
-    pub timestamp: DateTime<Utc>,
+    #[serde_as(as = "BsonTimestamp")]
+    pub timestamp: jiff::Timestamp,
     pub hvac_status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
@@ -242,7 +252,7 @@ impl HeatingSample {
     ///
     /// Returns `None` when `ThermostatHvac` is absent or has no status.
     /// Does not invent `OFF`, and does not copy setpoint fields from any earlier sample.
-    pub fn from_thermostat(device: &NestDevice, timestamp: DateTime<Utc>) -> Option<Self> {
+    pub fn from_thermostat(device: &NestDevice, timestamp: jiff::Timestamp) -> Option<Self> {
         let status = device
             .traits
             .hvac
@@ -337,7 +347,7 @@ mod tests {
 
     fn require_sample(
         device: &NestDevice,
-        timestamp: DateTime<Utc>,
+        timestamp: jiff::Timestamp,
     ) -> Result<HeatingSample, String> {
         HeatingSample::from_thermostat(device, timestamp)
             .ok_or_else(|| "expected a heating sample".to_string())
@@ -357,9 +367,9 @@ mod tests {
             "sdm.devices.traits.Humidity": { "ambientHumidityPercent": 48.0 },
             "sdm.devices.traits.Connectivity": { "status": "ONLINE" }
         }))?;
-        let timestamp = DateTime::parse_from_rfc3339("2026-10-24T17:00:00Z")
-            .map_err(|error| error.to_string())?
-            .with_timezone(&Utc);
+        let timestamp = "2026-10-24T17:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .map_err(|error| error.to_string())?;
 
         let sample = require_sample(&parsed, timestamp)?;
 
@@ -392,7 +402,7 @@ mod tests {
             "sdm.devices.traits.ThermostatMode": { "mode": "COOL" },
             "sdm.devices.traits.ThermostatTemperatureSetpoint": { "coolCelsius": 24.0 }
         }))?;
-        let now = Utc::now();
+        let now = jiff::Timestamp::now();
 
         let heat_sample = require_sample(&heat, now)?;
         let cool_sample = require_sample(&cool, now)?;
@@ -418,7 +428,7 @@ mod tests {
             }
         }))?;
 
-        let sample = require_sample(&parsed, Utc::now())?;
+        let sample = require_sample(&parsed, jiff::Timestamp::now())?;
 
         assert_eq!(sample.device_name, "Nest (Living Room)");
         assert_eq!(sample.mode.as_deref(), Some("HEATCOOL"));
@@ -436,7 +446,7 @@ mod tests {
             "sdm.devices.traits.Temperature": { "ambientTemperatureCelsius": 19.0 }
         }))?;
 
-        assert!(HeatingSample::from_thermostat(&parsed, Utc::now()).is_none());
+        assert!(HeatingSample::from_thermostat(&parsed, jiff::Timestamp::now()).is_none());
         Ok(())
     }
 
@@ -452,7 +462,7 @@ mod tests {
                     "coolCelsius": 28.0
                 }
             }))?;
-            let sample = require_sample(&parsed, Utc::now())?;
+            let sample = require_sample(&parsed, jiff::Timestamp::now())?;
             assert_eq!(sample.mode.as_deref(), Some(mode));
             assert_eq!(sample.heat_celsius, None);
             assert_eq!(sample.cool_celsius, None);
@@ -473,7 +483,7 @@ mod tests {
             "sdm.devices.traits.ThermostatTemperatureSetpoint": { "heatCelsius": 21.0 }
         }))?;
 
-        let sample = require_sample(&parsed, Utc::now())?;
+        let sample = require_sample(&parsed, jiff::Timestamp::now())?;
 
         assert_eq!(sample.mode.as_deref(), Some("MANUAL_ECO"));
         assert_eq!(sample.heat_celsius, Some(10.0));
@@ -493,7 +503,7 @@ mod tests {
             }
         }))?;
 
-        let sample = require_sample(&parsed, Utc::now())?;
+        let sample = require_sample(&parsed, jiff::Timestamp::now())?;
 
         assert_eq!(sample.mode.as_deref(), Some("ECO"));
         assert_eq!(sample.heat_celsius, Some(12.0));
@@ -510,8 +520,55 @@ mod tests {
             "sdm.devices.traits.ThermostatHvac": { "status": "  " }
         }))?;
 
-        assert!(HeatingSample::from_thermostat(&missing, Utc::now()).is_none());
-        assert!(HeatingSample::from_thermostat(&blank, Utc::now()).is_none());
+        assert!(HeatingSample::from_thermostat(&missing, jiff::Timestamp::now()).is_none());
+        assert!(HeatingSample::from_thermostat(&blank, jiff::Timestamp::now()).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn hue_changed_parses_rfc3339() -> Result<(), String> {
+        let report: TemperatureReport =
+            serde_json::from_str(r#"{"changed":"2026-10-24T17:00:00.123Z","temperature":21.5}"#)
+                .map_err(|error| error.to_string())?;
+
+        assert_eq!(
+            report.changed,
+            "2026-10-24T17:00:00.123Z"
+                .parse::<jiff::Timestamp>()
+                .map_err(|error| error.to_string())?
+        );
+        assert_eq!(report.temperature, 21.5);
+        Ok(())
+    }
+
+    #[test]
+    fn timestamp_round_trips_as_bson_milliseconds() -> Result<(), String> {
+        let timestamp = "2026-10-24T17:00:00.123456789Z"
+            .parse::<jiff::Timestamp>()
+            .map_err(|error| error.to_string())?;
+        let sample = HeatingSample {
+            device_name: "Nest".to_string(),
+            timestamp,
+            hvac_status: "OFF".to_string(),
+            mode: None,
+            heat_celsius: None,
+            cool_celsius: None,
+        };
+
+        let bytes = bson::serialize_to_vec(&sample).map_err(|error| error.to_string())?;
+        let document: bson::Document =
+            bson::deserialize_from_slice(&bytes).map_err(|error| error.to_string())?;
+        let stored = document
+            .get_datetime("timestamp")
+            .map_err(|error| error.to_string())?;
+        assert_eq!(stored.timestamp_millis(), timestamp.as_millisecond());
+
+        let restored: HeatingSample =
+            bson::deserialize_from_slice(&bytes).map_err(|error| error.to_string())?;
+        let truncated = jiff::Timestamp::from_millisecond(timestamp.as_millisecond())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(restored.timestamp, truncated);
+        assert_eq!(restored.timestamp.subsec_nanosecond(), 123_000_000);
         Ok(())
     }
 }

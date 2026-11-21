@@ -40,7 +40,7 @@ fn main() {
             writeln!(
                 buf,
                 "{} : {:5} {} [{}] - {}",
-                chrono::Local::now().format("%Y-%m-%dT%H:%M:%S"),
+                jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S"),
                 record.level(),
                 record.args(),
                 record.file().unwrap_or("unknown"),

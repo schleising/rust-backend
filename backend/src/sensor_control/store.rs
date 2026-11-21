@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::collections::HashMap;
 
 use crate::database::errors::DatabaseError;
@@ -23,7 +23,7 @@ where
     let temp_map = latest_items
         .into_iter()
         .map(|item| (item.device_name.clone(), item.timestamp))
-        .collect::<HashMap<String, DateTime<Utc>>>();
+        .collect::<HashMap<String, Timestamp>>();
 
     log::trace!("Temp map: {temp_map:?}");
 

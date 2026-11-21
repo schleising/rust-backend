@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use signal_hook::flag::register;
 
 use super::changes::{nest_temperature_due, select_heating_changes};
@@ -27,7 +27,7 @@ const TOKEN_EXPIRY_SKEW_SECS: i64 = 60;
 
 struct CachedAccessToken {
     token: String,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 
 pub struct NestThermostat<T, C> {
@@ -37,7 +37,7 @@ pub struct NestThermostat<T, C> {
     change_store: C,
     remembered: HashMap<String, HeatingReading>,
     changes_enabled: bool,
-    last_nest_temperature_at: Option<DateTime<Utc>>,
+    last_nest_temperature_at: Option<Timestamp>,
 }
 
 impl<T, C> NestThermostat<T, C>
@@ -99,7 +99,7 @@ where
 
     fn poll_once(&mut self) -> Result<(), SensorError> {
         let (readings, heating_samples) = self.read_thermostat()?;
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         if self.changes_enabled {
             let changed = select_heating_changes(&self.remembered, &heating_samples);
@@ -147,8 +147,8 @@ where
             let guard = self.lock_access_token();
             if let Some(cached) = guard.as_ref() {
                 let refresh_after =
-                    cached.expires_at - chrono::Duration::seconds(TOKEN_EXPIRY_SKEW_SECS);
-                if Utc::now() < refresh_after {
+                    cached.expires_at - SignedDuration::from_secs(TOKEN_EXPIRY_SKEW_SECS);
+                if Timestamp::now() < refresh_after {
                     return Ok(cached.token.clone());
                 }
             }
@@ -191,7 +191,7 @@ where
 
         let token_response: NestTokenResponse = response.body_mut().read_json()?;
         let expires_at =
-            Utc::now() + chrono::Duration::seconds(i64::from(token_response.expires_in));
+            Timestamp::now() + SignedDuration::from_secs(i64::from(token_response.expires_in));
 
         let mut guard = self.lock_access_token();
         *guard = Some(CachedAccessToken {
@@ -231,7 +231,7 @@ where
             Err(error) => return Err(error),
         };
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut temperatures = Vec::new();
         let mut heating_samples = Vec::new();
 
