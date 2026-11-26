@@ -1,14 +1,16 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
+use jiff::Timestamp;
 use ureq::tls::TlsConfig;
 
 use signal_hook::flag::register;
 
 use super::errors::SensorError;
 use super::models::{DeviceList, HueBridge, HueTemperatureList, TemperatureData};
-use super::store;
 
 use crate::database::errors::DatabaseError;
 
@@ -25,7 +27,13 @@ pub struct Sensors<T> {
     hue_application_key: String,
     sensors: Vec<Sensor>,
     data_store: T,
+    /// Latest timestamp stored for each device. Seeded from Mongo once.
+    remembered_timestamps: HashMap<String, Timestamp>,
+    timestamps_seeded: bool,
 }
+
+/// Hue temperatures move slowly. The page reads stored rows on its own timer.
+const HUE_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 const HUE_DOMAIN: &str = "hue-bridge.home.arpa";
 pub const HUE_DISCOVERY_URL: &str = "https://discovery.meethue.com/";
@@ -54,13 +62,15 @@ where
             hue_application_key: hue_application_key.to_string(),
             sensors: sensor_list,
             data_store,
+            remembered_timestamps: HashMap::new(),
+            timestamps_seeded: false,
         };
 
         // Return the Sensors struct
         Ok(sensors)
     }
 
-    pub fn run(self) -> Result<thread::JoinHandle<()>, SensorError> {
+    pub fn run(mut self) -> Result<thread::JoinHandle<()>, SensorError> {
         // Register signal handlers for SIGTERM and SIGINT
         let term = Arc::new(AtomicBool::new(false));
         register(signal_hook::consts::SIGTERM, Arc::clone(&term))?;
@@ -72,20 +82,16 @@ where
                 match self.get_temperatures() {
                     Ok(temperatures) => {
                         log::trace!("Temperatures: {temperatures:?}");
-                        // Store the temperatures in the data store
-                        if let Err(error) =
-                            store::store_temperatures(&self.data_store, temperatures)
-                        {
+                        if let Err(error) = self.store_new_temperatures(temperatures) {
                             log::error!("Error saving temperatures: {error}");
                         }
-                        log::debug!("Storing temperatures");
                     }
                     Err(error) => {
                         log::error!("Error getting temperatures: {error}");
                     }
                 }
 
-                thread::sleep(std::time::Duration::from_secs(1));
+                thread::sleep(HUE_POLL_INTERVAL);
             }
         }))
     }
@@ -202,6 +208,44 @@ where
 
         // Return the vector of Sensor structs
         Ok(sensors)
+    }
+
+    /// Write readings newer than the in-memory timestamp. Mongo is read once, to seed that map.
+    fn store_new_temperatures(
+        &mut self,
+        temperatures: Vec<TemperatureData>,
+    ) -> Result<(), DatabaseError> {
+        if !self.timestamps_seeded {
+            let latest = self
+                .data_store
+                .get_latest_items("device_name", "timestamp")?;
+            self.remembered_timestamps = latest
+                .into_iter()
+                .map(|item| (item.device_name, item.timestamp))
+                .collect();
+            self.timestamps_seeded = true;
+        }
+
+        let fresh: Vec<TemperatureData> = temperatures
+            .into_iter()
+            .filter(|temp| match self.remembered_timestamps.get(&temp.device_name) {
+                Some(stored) => *stored < temp.timestamp,
+                None => true,
+            })
+            .collect();
+
+        if fresh.is_empty() {
+            log::debug!("No new temperatures to store");
+            return Ok(());
+        }
+
+        self.data_store.save_items(&fresh)?;
+        log::debug!("Stored {} new temperature record(s)", fresh.len());
+        for temp in fresh {
+            self.remembered_timestamps
+                .insert(temp.device_name, temp.timestamp);
+        }
+        Ok(())
     }
 
     fn get_temperatures(&self) -> Result<Vec<TemperatureData>, SensorError> {
